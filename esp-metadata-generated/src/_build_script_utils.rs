@@ -2649,6 +2649,7 @@ impl Chip {
                     "gpio",
                     "hmac",
                     "i2c_master",
+                    "rtc_i2c",
                     "i2s",
                     "interrupts",
                     "io_mux",
@@ -2724,6 +2725,7 @@ impl Chip {
                     "i2c_master_max_bus_timeout=\"31\"",
                     "i2c_master_ll_intr_mask=\"262143\"",
                     "i2c_master_fifo_size=\"32\"",
+                    "rtc_i2c_fifo_size=\"16\"",
                     "interrupts_status_registers=\"4\"",
                     "rmt_ram_start=\"1610704896\"",
                     "rmt_channel_ram_size=\"48\"",
@@ -2850,6 +2852,7 @@ impl Chip {
                     "cargo:rustc-cfg=gpio",
                     "cargo:rustc-cfg=hmac",
                     "cargo:rustc-cfg=i2c_master",
+                    "cargo:rustc-cfg=rtc_i2c",
                     "cargo:rustc-cfg=i2s",
                     "cargo:rustc-cfg=interrupts",
                     "cargo:rustc-cfg=io_mux",
@@ -2925,6 +2928,7 @@ impl Chip {
                     "cargo:rustc-cfg=i2c_master_max_bus_timeout=\"31\"",
                     "cargo:rustc-cfg=i2c_master_ll_intr_mask=\"262143\"",
                     "cargo:rustc-cfg=i2c_master_fifo_size=\"32\"",
+                    "cargo:rustc-cfg=rtc_i2c_fifo_size=\"16\"",
                     "cargo:rustc-cfg=interrupts_status_registers=\"4\"",
                     "cargo:rustc-cfg=rmt_ram_start=\"1610704896\"",
                     "cargo:rustc-cfg=rmt_channel_ram_size=\"48\"",
@@ -3374,6 +3378,7 @@ pub fn emit_check_cfg_directives() {
     println!("cargo:rustc-check-cfg=cfg(soc_has_dma_ch3)");
     println!("cargo:rustc-check-cfg=cfg(soc_has_dma_ch4)");
     println!("cargo:rustc-check-cfg=cfg(octal_psram)");
+    println!("cargo:rustc-check-cfg=cfg(rtc_i2c)");
     println!("cargo:rustc-check-cfg=cfg(camera)");
     println!("cargo:rustc-check-cfg=cfg(rmt_has_dma)");
     println!("cargo:rustc-check-cfg=cfg(soc_ref_tick_hz, values(\"1000000\"))");
@@ -3424,4 +3429,5 @@ pub fn emit_check_cfg_directives() {
     println!("cargo:rustc-check-cfg=cfg(phy_backed_up_digital_register_count, values(\"21\"))");
     println!("cargo:rustc-check-cfg=cfg(lp_i2c_master_fifo_size, values(\"16\"))");
     println!("cargo:rustc-check-cfg=cfg(lp_uart_ram_size, values(\"32\"))");
+    println!("cargo:rustc-check-cfg=cfg(rtc_i2c_fifo_size, values(\"16\"))");
 }

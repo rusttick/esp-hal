@@ -420,6 +420,13 @@ driver_configs![
             fifo_size: u32,
         }
     },
+    RtcI2cProperties {
+        driver: rtc_i2c,
+        name: "RTC I2C",
+        properties: {
+            fifo_size: u32,
+        }
+    },
     I2cSlaveProperties {
         driver: i2c_slave,
         name: "I2C slave",

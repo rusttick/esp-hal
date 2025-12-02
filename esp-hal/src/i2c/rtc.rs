@@ -167,11 +167,32 @@ impl<'d> I2c<'d> {
         sda: impl Sda + 'd,
         scl: impl Scl + 'd,
     ) -> Result<Self, ConfigError> {
+        // DEBUG: Entry point
+        defmt::info!("RTC I2C new() - ENTRY");
+        defmt::info!("  SDA=GPIO{}, SCL=GPIO{}", sda.number(), scl.number());
+        defmt::info!("  Timing: scl_low={}, scl_high={}, sda_duty={}, start={}, stop={}",
+            config.timing.scl_low_period,
+            config.timing.scl_high_period,
+            config.timing.sda_duty,
+            config.timing.scl_start_period,
+            config.timing.scl_stop_period);
+
         // Clear any stale config registers
+        defmt::info!("  Clearing CTRL and SENS SAR_I2C_CTRL");
         i2c.register_block().ctrl().reset();
         SENS::regs().sar_i2c_ctrl().reset();
+        defmt::info!("  Cleared registers");
+
+        // FIX #1: Set GPIO pins high BEFORE configuration to prevent spurious START
+        // conditions on the I2C bus (per ESP-IDF ulp_riscv_i2c_master_init)
+        defmt::info!("  Setting GPIO pins high");
+        RTC_IO::regs().rtc_gpio_out().modify(|r, w| unsafe {
+            let mask = (1 << sda.number()) | (1 << scl.number());
+            w.data().bits(r.data().bits() | mask)
+        });
 
         fn bind_pin(pin: &impl RtcPin) {
+            defmt::info!("    Binding GPIO{} as RTC I2C pin", pin.number());
             GPIO::regs()
                 .pin(pin.number() as usize)
                 .modify(|_, w| w.pad_driver().bit(true));
@@ -182,23 +203,62 @@ impl<'d> I2c<'d> {
                 .rtc_gpio_enable_w1ts()
                 .write(|w| unsafe { w.rtc_gpio_enable_w1ts().bits(1 << pin.number()) });
             pin.rtc_set_config(true, true, RtcFunction::I2c);
+            defmt::info!("    GPIO{} bound", pin.number());
         }
 
+        defmt::info!("  Binding SDA and SCL pins");
         bind_pin(&sda);
         bind_pin(&scl);
 
+        // DEBUG: Verify fun_sel was actually written
+        let sda_touch_val = RTC_IO::regs().touch_pad(sda.number() as usize).read().bits();
+        let scl_touch_val = RTC_IO::regs().touch_pad(scl.number() as usize).read().bits();
+        defmt::info!("  SDA TOUCH_PAD{}: 0x{:08X}, fun_sel={}, mux_sel={}",
+            sda.number(), sda_touch_val,
+            (sda_touch_val >> 17) & 3,
+            (sda_touch_val >> 19) & 1);
+        defmt::info!("  SCL TOUCH_PAD{}: 0x{:08X}, fun_sel={}, mux_sel={}",
+            scl.number(), scl_touch_val,
+            (scl_touch_val >> 17) & 3,
+            (scl_touch_val >> 19) & 1);
+
+        defmt::info!("  Mapping pins to I2C controller: sda_sel={}, scl_sel={}", sda.selector(), scl.selector());
         RTC_IO::regs().sar_i2c_io().write(|w| unsafe {
             w.sar_i2c_sda_sel().bits(sda.selector());
             w.sar_i2c_scl_sel().bits(scl.selector())
         });
 
+        // DEBUG: Verify SAR_I2C_IO was written correctly
+        let sar_i2c_io_val = RTC_IO::regs().sar_i2c_io().read().bits();
+        defmt::info!("  SAR_I2C_IO written: 0x{:08X}, sda_sel={}, scl_sel={}",
+            sar_i2c_io_val,
+            (sar_i2c_io_val >> 28) & 3,
+            (sar_i2c_io_val >> 30) & 3);
+
+        // DEBUG: Verify RTC_GPIO_ENABLE was written correctly
+        let rtc_gpio_enable = RTC_IO::regs().rtc_gpio_enable().read().bits();
+        defmt::info!("  RTC_GPIO_ENABLE after bind: 0x{:08X}, GPIO2={}, GPIO3={}",
+            rtc_gpio_enable,
+            (rtc_gpio_enable >> 12) & 1,
+            (rtc_gpio_enable >> 13) & 1);
+
+        defmt::info!("  Pin mapping complete");
+
         // Reset RTC I2C
+        defmt::info!("  Asserting RTC I2C reset");
         SENS::regs()
             .sar_peri_reset_conf()
             .modify(|_, w| w.sar_rtc_i2c_reset().set_bit());
         i2c.register_block()
             .ctrl()
             .modify(|_, w| w.i2c_reset().set_bit());
+
+        // FIX #2: Wait 20µs for reset to propagate through the peripheral
+        // (per ESP-IDF ulp_riscv_i2c_master_init)
+        defmt::info!("  Waiting 20µs for reset");
+        crate::rom::ets_delay_us(20);
+
+        defmt::info!("  Releasing RTC I2C reset");
         i2c.register_block()
             .ctrl()
             .modify(|_, w| w.i2c_reset().clear_bit());
@@ -206,31 +266,71 @@ impl<'d> I2c<'d> {
             .sar_peri_reset_conf()
             .modify(|_, w| w.sar_rtc_i2c_reset().clear_bit());
 
+        // DEBUG: Check if reset cleared SAR_I2C_IO
+        let sar_i2c_io_after_reset = RTC_IO::regs().sar_i2c_io().read().bits();
+        defmt::info!("  SAR_I2C_IO after reset: 0x{:08X}, sda_sel={}, scl_sel={}",
+            sar_i2c_io_after_reset,
+            (sar_i2c_io_after_reset >> 28) & 3,
+            (sar_i2c_io_after_reset >> 30) & 3);
+
         // Enable internal open-drain for SDA and SCL
+        defmt::info!("  Enabling open-drain mode");
         i2c.register_block().ctrl().modify(|_, w| {
             w.sda_force_out().clear_bit();
             w.scl_force_out().clear_bit()
         });
 
         // Enable clock gate.
+        defmt::info!("  Enabling SENS RTC I2C clock");
         SENS::regs()
             .sar_peri_clk_gate_conf()
             .modify(|_, w| w.rtc_i2c_clk_en().set_bit());
 
+        // DEBUG: Verify clock was enabled
+        let clk_gate_val = SENS::regs().sar_peri_clk_gate_conf().read().bits();
+        defmt::info!("  SAR_PERI_CLK_GATE_CONF: 0x{:08X}, rtc_i2c_clk_en={}",
+            clk_gate_val, (clk_gate_val >> 27) & 1);
+
         // Configure the RTC I2C controller into master mode.
+        defmt::info!("  Setting master mode");
         i2c.register_block()
             .ctrl()
             .modify(|_, w| w.ms_mode().set_bit());
+        defmt::info!("  Enabling controller clock gate");
         i2c.register_block()
             .ctrl()
             .modify(|_, w| w.i2c_ctrl_clk_gate_en().set_bit());
+
+        // DEBUG: Read back CTRL register to verify
+        let ctrl_val = i2c.register_block().ctrl().read().bits();
+        defmt::info!("  CTRL register after config: 0x{:08X}, ms_mode={}, i2c_ctrl_clk_gate_en={}",
+            ctrl_val, (ctrl_val >> 2) & 1, (ctrl_val >> 29) & 1);
+
+        // DEBUG: Verify reset was released
+        let reset_val = SENS::regs().sar_peri_reset_conf().read().bits();
+        defmt::info!("  SAR_PERI_RESET_CONF: 0x{:08X}, rtc_i2c_reset={}",
+            reset_val, (reset_val >> 27) & 1);
 
         let mut this = Self {
             i2c,
             sda: sda.number(),
             scl: scl.number(),
         };
+
+        defmt::info!("  Calling apply_config()");
         this.apply_config(&config)?;
+
+        // FIX #3: Clear any stale interrupt flags from previous operations
+        // (per ESP-IDF ulp_riscv_i2c_master_init)
+        defmt::info!("  Clearing interrupts");
+        this.clear_interrupts();
+
+        // FIX #4: Enable interrupts as per ESP-IDF ulp_riscv_i2c_master_init
+        // The ESP-IDF reference implementation enables all I2C interrupts for proper operation
+        defmt::info!("  Enabling interrupts");
+        this.enable_interrupts();
+
+        defmt::info!("RTC I2C new() - COMPLETE SUCCESS");
         Ok(this)
     }
 
@@ -260,22 +360,32 @@ impl<'d> I2c<'d> {
     /// # {after_snippet}
     /// ```
     pub fn apply_config(&mut self, config: &Config) -> Result<(), ConfigError> {
+        defmt::info!("  apply_config() - Writing timing registers");
+        defmt::info!("    SCL_LOW = {}", config.timing.scl_low_period);
         self.i2c
             .register_block()
             .scl_low()
             .write(|w| unsafe { w.period().bits(config.timing.scl_low_period) });
+
+        defmt::info!("    SCL_HIGH = {}", config.timing.scl_high_period);
         self.i2c
             .register_block()
             .scl_high()
             .write(|w| unsafe { w.period().bits(config.timing.scl_high_period) });
+
+        defmt::info!("    SDA_DUTY = {}", config.timing.sda_duty);
         self.i2c
             .register_block()
             .sda_duty()
             .write(|w| unsafe { w.num().bits(config.timing.sda_duty) });
+
+        defmt::info!("    SCL_START = {}", config.timing.scl_start_period);
         self.i2c
             .register_block()
             .scl_start_period()
             .write(|w| unsafe { w.scl_start_period().bits(config.timing.scl_start_period) });
+
+        defmt::info!("    SCL_STOP = {}", config.timing.scl_stop_period);
         self.i2c
             .register_block()
             .scl_stop_period()
@@ -283,11 +393,18 @@ impl<'d> I2c<'d> {
 
         let ticks = duration_to_clock(config.timeout);
         let ticks = ticks.max(2u32.pow(19) - 1);
+        defmt::info!("    TIMEOUT = {}", ticks);
         self.i2c
             .register_block()
             .to()
             .write(|w| unsafe { w.time_out().bits(ticks) });
 
+        // DEBUG: Read back one register to verify write worked
+        let scl_low_readback = self.i2c.register_block().scl_low().read().bits();
+        defmt::info!("    SCL_LOW readback: 0x{:08X} (expected 0x{:08X})",
+            scl_low_readback, config.timing.scl_low_period);
+
+        defmt::info!("  apply_config() - Complete");
         Ok(())
     }
 
@@ -534,6 +651,28 @@ impl<'d> I2c<'d> {
                 .clear_bit_by_one()
                 .arbitration_lost()
                 .clear_bit_by_one()
+        });
+    }
+
+    fn enable_interrupts(&self) {
+        // Enable all RTC I2C interrupts as per ESP-IDF ulp_riscv_i2c_master_init
+        // This matches the C implementation which enables:
+        // - RX_DATA_INT_ENA (bit 6)
+        // - TX_DATA_INT_ENA (bit 7)
+        // - ARBITRATION_LOST_INT_ENA (bit 1)
+        // - ACK_ERR_INT_ENA (bit 5)
+        // - TIME_OUT_INT_ENA (bit 4)
+        self.i2c.register_block().int_ena().write(|w| {
+            w.rx_data()
+                .set_bit()
+                .tx_data()
+                .set_bit()
+                .arbitration_lost()
+                .set_bit()
+                .ack_err()
+                .set_bit()
+                .time_out()
+                .set_bit()
         });
     }
 

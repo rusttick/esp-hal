@@ -15,9 +15,6 @@
 
 use crate::pac::{RTC_I2C, SENS};
 
-/// RTC I2C FIFO length
-const RTC_I2C_FIFO_LEN: u32 = property!("rtc_i2c.fifo_size");
-
 /// Read/Write timeout (number of iterations)
 const RTC_I2C_RW_TIMEOUT: u32 = 500;
 
@@ -65,7 +62,6 @@ enum Opcode {
     Write   = 1,
     Read    = 2,
     Stop    = 3,
-    End     = 4,
 }
 
 /// RTC I2C master driver
@@ -149,7 +145,6 @@ impl RtcI2c {
         const RTC_I2C_BASE: u32 = 0xEC00;
         // FIXED: Correct register offsets per ESP-IDF and TRM
         const RTC_I2C_INT_RAW_ADDR: u32 = RTC_I2C_BASE + 0x24;  // Was 0x28 (WRONG)
-        const RTC_I2C_INT_CLR_ADDR: u32 = RTC_I2C_BASE + 0x28;  // Interrupt clear
         const RTC_I2C_INT_ENA_ADDR: u32 = RTC_I2C_BASE + 0x2C;  // Was 0x30 (WRONG)
         const RTC_I2C_INT_ST_ADDR: u32 = RTC_I2C_BASE + 0x30;   // Was 0x2C, now correct
 
@@ -433,6 +428,13 @@ impl RtcI2c {
         // TODO: Investigate why riscv::interrupt::free() doesn't work on ULP
         // riscv::interrupt::free(|| {
         {
+            // Clear all command registers at START to ensure clean state
+            for i in 0..8 {
+                unsafe {
+                    self.rtc_i2c.cmd(i).write(|w| w.bits(0));
+                }
+            }
+
             // Debug: Entered read_from_register
             unsafe { (STATUS_DEBUG_ADDR as *mut u32).write_volatile(0x11); }
             let mut cmd_idx = 2_u8; // Read operations start at CMD2
@@ -507,13 +509,71 @@ impl RtcI2c {
             // Debug: Transaction started, about to wait for interrupt
             unsafe { (STATUS_DEBUG_ADDR as *mut u32).write_volatile(0x16); }
 
-            // Read each byte
-            for byte in buffer.iter_mut() {
+            // Read each byte - use direct indexing instead of iterator
+            const DEBUG_BYTE0_ADDR: u32 = 0x5000_0410;
+            const DEBUG_BYTE1_ADDR: u32 = 0x5000_0414;
+            const DEBUG_BUF_PTR_ADDR: u32 = 0x5000_0420;
+
+            // Debug: write buffer address and both element addresses
+            const DEBUG_BUF0_PTR_ADDR: u32 = 0x5000_0424;
+            const DEBUG_BUF1_PTR_ADDR: u32 = 0x5000_0428;
+            const DEBUG_TEST_ADDR: u32 = 0x5000_042C;
+            let buf_ptr = buffer.as_mut_ptr();
+            unsafe {
+                let buf_base = buf_ptr as u32;
+                let buf0_addr = buf_base;
+                let buf1_addr = buf_base + 1;
+                (DEBUG_BUF_PTR_ADDR as *mut u32).write_volatile(buf_base);
+                (DEBUG_BUF0_PTR_ADDR as *mut u32).write_volatile(buf0_addr);
+                (DEBUG_BUF1_PTR_ADDR as *mut u32).write_volatile(buf1_addr);
+
+                // Test write: write test pattern using buf_ptr directly
+                buf_ptr.write_volatile(0xAA);
+                let test0 = buf_ptr.read_volatile();
+                buf_ptr.add(1).write_volatile(0xBB);
+                let test1 = buf_ptr.add(1).read_volatile();
+                let test_result = ((test0 as u32) << 8) | (test1 as u32);
+                (DEBUG_TEST_ADDR as *mut u32).write_volatile(test_result);
+            }
+
+            let buf_len = buffer.len();
+            for idx in 0..buf_len {
                 // Wait for RX interrupt
                 self.wait_for_interrupt(RTC_I2C_RW_TIMEOUT as i32)?;
 
                 // Read data from RTC_I2C_DATA_REG
-                *byte = self.rtc_i2c.data().read().i2c_rdata().bits();
+                let data_val = self.rtc_i2c.data().read().i2c_rdata().bits();
+
+                // Debug: Write the data value BEFORE writing to buffer
+                const DEBUG_WRITE_ADDR: u32 = 0x5000_0434;
+                const DEBUG_PTR_ADDR: u32 = 0x5000_0438;
+                unsafe {
+                    if idx == 0 {
+                        let write_ptr_addr = buf_ptr.add(idx) as u32;
+                        (DEBUG_WRITE_ADDR as *mut u32).write_volatile(data_val as u32);
+                        (DEBUG_PTR_ADDR as *mut u32).write_volatile(write_ptr_addr);
+                    }
+                }
+
+                // Write using raw pointer arithmetic instead of indexing
+                unsafe {
+                    buf_ptr.add(idx).write_volatile(data_val);
+                }
+
+                // Immediately read back to verify (with volatile)
+                let readback = unsafe { buf_ptr.add(idx).read_volatile() };
+
+                // Debug: write BOTH the written value and readback value
+                unsafe {
+                    if idx == 0 {
+                        // Pack: written value (low byte) | readback (high byte)
+                        let debug_val = (data_val as u32) | ((readback as u32) << 8);
+                        (DEBUG_BYTE0_ADDR as *mut u32).write_volatile(debug_val);
+                    } else if idx == 1 {
+                        let debug_val = (data_val as u32) | ((readback as u32) << 8);
+                        (DEBUG_BYTE1_ADDR as *mut u32).write_volatile(debug_val);
+                    }
+                }
 
                 // Clear RX interrupt
                 unsafe {

@@ -28,6 +28,8 @@ pub mod delay;
 pub mod gpio;
 #[cfg(lp_i2c_master)]
 pub mod i2c;
+#[cfg(rtc_i2c)]
+pub mod i2c_s3;
 #[cfg(lp_uart)]
 pub mod uart;
 

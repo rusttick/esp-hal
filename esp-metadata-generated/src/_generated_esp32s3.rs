@@ -165,6 +165,12 @@ macro_rules! property {
     ("i2c_master.fifo_size", str) => {
         stringify!(32)
     };
+    ("rtc_i2c.fifo_size") => {
+        16
+    };
+    ("rtc_i2c.fifo_size", str) => {
+        stringify!(16)
+    };
     ("interrupts.status_registers") => {
         4
     };
